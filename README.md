@@ -33,3 +33,8 @@ backend`. The named MySQL volume remains intact across `podman-compose down`.
 
 For the required non-Compose workflow, exact build/run/verify commands and
 Docker Hub tagging instructions are in [docs/podman-manual.md](docs/podman-manual.md).
+
+## Phase 3 — OpenShift
+
+[OpenShift deployment guide](openshift/README.md) covers the HTTPS Route,
+Source-to-Image build, Tekton Pipeline, CLI commands, and demonstration.

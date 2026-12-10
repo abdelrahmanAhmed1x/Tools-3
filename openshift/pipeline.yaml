@@ -1,0 +1,157 @@
+apiVersion: tekton.dev/v1
+kind: Task
+metadata:
+  name: tools-build
+spec:
+  params:
+    - name: buildconfig
+    - name: imagestream
+    - name: revision
+  workspaces:
+    - name: local-source
+      optional: true
+  results:
+    - name: image
+      description: Internal registry image pinned to the digest from this Build.
+  steps:
+    - name: build
+      image: image-registry.openshift-image-registry.svc:5000/openshift/cli:latest
+      computeResources:
+        requests:
+          cpu: 25m
+          memory: 64Mi
+        limits:
+          cpu: 250m
+          memory: 256Mi
+      env:
+        - name: NAMESPACE
+          valueFrom:
+            fieldRef:
+              fieldPath: metadata.namespace
+        - name: BUILDCONFIG
+          value: $(params.buildconfig)
+        - name: IMAGESTREAM
+          value: $(params.imagestream)
+        - name: REVISION
+          value: $(params.revision)
+        - name: LOCAL_SOURCE
+          value: $(workspaces.local-source.bound)
+        - name: SOURCE_PATH
+          value: $(workspaces.local-source.path)
+      script: |
+        #!/usr/bin/env bash
+        set -euo pipefail
+        if [[ "$LOCAL_SOURCE" == true ]]; then
+          source_arg="--from-archive=$SOURCE_PATH/source.tar.gz"
+        else
+          [[ "$REVISION" =~ ^[0-9a-f]{40}$ ]] || { echo "Supply a full Git commit SHA." >&2; exit 1; }
+          source_arg="--commit=$REVISION"
+        fi
+        build=$(oc -n "$NAMESPACE" start-build "$BUILDCONFIG" "$source_arg" -o name)
+        echo "Started $build"
+        while true; do
+          phase=$(oc -n "$NAMESPACE" get "$build" -o jsonpath='{.status.phase}')
+          case "$phase" in
+            Complete) break ;;
+            Failed|Error|Cancelled)
+              oc -n "$NAMESPACE" get "$build" -o jsonpath='{.status.reason}{" "}{.status.message}{"\n"}'
+              echo "$build finished with phase $phase" >&2
+              exit 1 ;;
+          esac
+          sleep 5
+        done
+        digest=$(oc -n "$NAMESPACE" get "$build" -o jsonpath='{.status.output.to.imageDigest}')
+        repository=$(oc -n "$NAMESPACE" get imagestream "$IMAGESTREAM" -o jsonpath='{.status.dockerImageRepository}')
+        [[ "$digest" == sha256:* && -n "$repository" ]]
+        printf '%s@%s' "$repository" "$digest" | tee "$(results.image.path)"
+        echo
+---
+apiVersion: tekton.dev/v1
+kind: Pipeline
+metadata:
+  name: tools-deploy
+spec:
+  params:
+    - name: revision
+      description: Full Git commit SHA for both builds. Supply a source workspace for local testing.
+      type: string
+      default: ""
+  workspaces:
+    - name: local-source
+      optional: true
+  tasks:
+    - name: build-backend
+      taskRef:
+        name: tools-build
+      params:
+        - name: buildconfig
+          value: backend
+        - name: imagestream
+          value: backend
+        - name: revision
+          value: $(params.revision)
+      workspaces:
+        - name: local-source
+          workspace: local-source
+    - name: build-frontend
+      runAfter: [build-backend]
+      taskRef:
+        name: tools-build
+      params:
+        - name: buildconfig
+          value: frontend-s2i
+        - name: imagestream
+          value: frontend
+        - name: revision
+          value: $(params.revision)
+      workspaces:
+        - name: local-source
+          workspace: local-source
+    - name: deploy-and-verify
+      params:
+        - name: backend-image
+          value: $(tasks.build-backend.results.image)
+        - name: frontend-image
+          value: $(tasks.build-frontend.results.image)
+      taskSpec:
+        params:
+          - name: backend-image
+          - name: frontend-image
+        steps:
+          - name: deploy
+            image: image-registry.openshift-image-registry.svc:5000/openshift/cli:latest
+            computeResources:
+              requests:
+                cpu: 25m
+                memory: 64Mi
+              limits:
+                cpu: 250m
+                memory: 256Mi
+            env:
+              - name: NAMESPACE
+                valueFrom:
+                  fieldRef:
+                    fieldPath: metadata.namespace
+              - name: BACKEND_IMAGE
+                value: $(params.backend-image)
+              - name: FRONTEND_IMAGE
+                value: $(params.frontend-image)
+            script: |
+              #!/usr/bin/env bash
+              set -euo pipefail
+              oc -n "$NAMESPACE" set image deployment/backend backend="$BACKEND_IMAGE"
+              oc -n "$NAMESPACE" rollout status deployment/backend --timeout=5m
+              oc -n "$NAMESPACE" set image deployment/frontend frontend="$FRONTEND_IMAGE"
+              oc -n "$NAMESPACE" rollout status deployment/frontend --timeout=5m
+              for component in backend frontend; do
+                image=$(oc -n "$NAMESPACE" get deployment "$component" -o jsonpath='{.spec.template.spec.containers[0].image}')
+                expected=BACKEND_IMAGE
+                if [[ "$component" == frontend ]]; then expected=FRONTEND_IMAGE; fi
+                [[ "$image" == "${!expected}" ]] || { echo "$component image changed during rollout" >&2; exit 1; }
+                echo "$component uses $image"
+              done
+              host=$(oc -n "$NAMESPACE" get route frontend -o jsonpath='{.spec.host}')
+              test -n "$host"
+              curl -fsS --retry 8 --retry-all-errors --retry-delay 3 --max-time 10 "https://$host/healthz"
+              curl -fsS --retry 8 --retry-all-errors --retry-delay 3 --max-time 10 "https://$host/health"
+              echo

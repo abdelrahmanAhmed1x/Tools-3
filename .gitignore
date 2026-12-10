@@ -1,4 +1,5 @@
 .*/
+!frontend/.s2i/
 
 # Local container credentials
 .env

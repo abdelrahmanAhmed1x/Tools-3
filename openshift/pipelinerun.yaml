@@ -1,0 +1,14 @@
+apiVersion: tekton.dev/v1
+kind: PipelineRun
+metadata:
+  generateName: tools-deploy-
+spec:
+  pipelineRef:
+    name: tools-deploy
+  taskRunTemplate:
+    serviceAccountName: tools-pipeline
+  params:
+    - name: revision
+      value: GIT_COMMIT
+  timeouts:
+    pipeline: 30m

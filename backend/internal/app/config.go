@@ -10,11 +10,13 @@ import (
 )
 
 type Config struct {
-	FrontendOrigins []string `env:"FRONTEND_ORIGINS" envDefault:"http://localhost:5173,http://127.0.0.1:5173"`
-	DatabaseURL     string   `env:"DATABASE_URL,required"`
-	Port            int      `env:"PORT" envDefault:"8082"`
-	JWTSecret       string   `env:"JWT_SECRET"`
-	JWTSecretFile   string   `env:"JWT_SECRET_FILE"`
+	FrontendOrigins  []string `env:"FRONTEND_ORIGINS" envDefault:"http://localhost:5173,http://127.0.0.1:5173"`
+	DatabaseURL      string   `env:"DATABASE_URL,required"`
+	Port             int      `env:"PORT" envDefault:"8082"`
+	JWTSecret        string   `env:"JWT_SECRET"`
+	JWTSecretFile    string   `env:"JWT_SECRET_FILE"`
+	CookieSecure     bool     `env:"COOKIE_SECURE" envDefault:"false"`
+	DemoPasswordFile string   `env:"DEMO_PASSWORD_FILE"`
 }
 
 func NewConfig() (*Config, error) {

@@ -1,0 +1,45 @@
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: tools-pipeline
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: tools-pipeline
+rules:
+  - apiGroups: [build.openshift.io]
+    resources: [buildconfigs]
+    resourceNames: [backend, frontend-s2i]
+    verbs: [get]
+  - apiGroups: [build.openshift.io]
+    resources: [buildconfigs/instantiate, buildconfigs/instantiatebinary]
+    resourceNames: [backend, frontend-s2i]
+    verbs: [create]
+  - apiGroups: [build.openshift.io]
+    resources: [builds]
+    verbs: [get]
+  - apiGroups: [image.openshift.io]
+    resources: [imagestreams]
+    resourceNames: [backend, frontend]
+    verbs: [get]
+  - apiGroups: [apps]
+    resources: [deployments]
+    resourceNames: [backend, frontend]
+    verbs: [get, list, watch, patch]
+  - apiGroups: [route.openshift.io]
+    resources: [routes]
+    resourceNames: [frontend]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: tools-pipeline
+subjects:
+  - kind: ServiceAccount
+    name: tools-pipeline
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: tools-pipeline

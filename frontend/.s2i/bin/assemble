@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+cp -R /tmp/src/. .
+npm ci --include=dev
+npm run build
+rm -rf node_modules

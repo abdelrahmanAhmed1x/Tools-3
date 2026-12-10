@@ -1,0 +1,88 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: backend
+spec:
+  type: ClusterIP
+  selector:
+    app: backend
+  ports:
+    - name: http
+      port: 8082
+      targetPort: http
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: backend
+spec:
+  replicas: 1
+  strategy:
+    type: RollingUpdate
+  selector:
+    matchLabels:
+      app: backend
+  template:
+    metadata:
+      labels:
+        app: backend
+    spec:
+      automountServiceAccountToken: false
+      containers:
+        - name: backend
+          image: backend:latest
+          ports:
+            - name: http
+              containerPort: 8082
+          envFrom:
+            - configMapRef:
+                name: tools-config
+          env:
+            - name: DATABASE_PASSWORD_FILE
+              value: /var/run/tools-secrets/tools_mysql_password
+            - name: JWT_SECRET_FILE
+              value: /var/run/tools-secrets/tools_jwt_secret
+            - name: DEMO_PASSWORD_FILE
+              value: /var/run/tools-secrets/tools_demo_password
+          volumeMounts:
+            - name: credentials
+              mountPath: /var/run/tools-secrets
+              readOnly: true
+          startupProbe:
+            httpGet:
+              path: /health
+              port: http
+            periodSeconds: 5
+            failureThreshold: 30
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: http
+            timeoutSeconds: 3
+            periodSeconds: 5
+          livenessProbe:
+            tcpSocket:
+              port: http
+            periodSeconds: 15
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              cpu: 250m
+              memory: 256Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
+      volumes:
+        - name: credentials
+          secret:
+            secretName: tools-secrets
+            items:
+              - key: tools_mysql_password
+                path: tools_mysql_password
+              - key: tools_jwt_secret
+                path: tools_jwt_secret
+              - key: tools_demo_password
+                path: tools_demo_password

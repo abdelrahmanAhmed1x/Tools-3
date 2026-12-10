@@ -40,7 +40,7 @@ func NewServer(cfg *Config, db *sql.DB) *Server {
 
 	cookie := transport.Normalize(transport.Config{
 		CookieName:          "session",
-		InsecureDevelopment: true,
+		InsecureDevelopment: !cfg.CookieSecure,
 		AllowedOrigins:      allowedOrigins,
 	})
 	manager := single.New[auth.TokenPayload](single.Config{SecretKey: cfg.JWTSecret, Issuer: "tools", Audience: "tools-api", TTL: auth.DefaultTTL, Transport: cookie})
