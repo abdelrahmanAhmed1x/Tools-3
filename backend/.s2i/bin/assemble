@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Build with the builder's Go (1.27.x) and keep module and build caches out of the image.
+export CGO_ENABLED=0 GOTOOLCHAIN=local GOFLAGS=-trimpath
+export GOPROXY=${GOPROXY:-https://proxy.golang.org,direct} GOSUMDB=${GOSUMDB:-sum.golang.org}
+export GOPATH=/tmp/go GOCACHE=/tmp/go-build
+app=$HOME/app
+mkdir -p "$app/bin" "$app/migrations"
+
+cd /tmp/src
+go build -ldflags="-s -w" -o "$app/bin/tools-api" ./cmd/api
+GOBIN="$app/bin" go install -ldflags="-s -w" \
+  -tags='no_clickhouse no_libsql no_mssql no_postgres no_sqlite3 no_vertica no_ydb' \
+  github.com/pressly/goose/v3/cmd/goose@v3.28.0
+cp -R internal/migrations/. "$app/migrations/"
+cp start-backend.sh "$app/bin/start-backend.sh"
+
+go clean -cache -modcache
+rm -rf /tmp/go /tmp/go-build
