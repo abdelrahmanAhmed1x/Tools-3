@@ -145,12 +145,14 @@ The frontend and API use `RollingUpdate`, which makes a new Pod ready before rem
 
 ## Bonus 1 — Source-to-Image
 
-The frontend BuildConfig uses `strategy.type: Source` and the Sandbox's `openshift/nodejs:22-ubi9` ImageStreamTag. S2I runs `frontend/.s2i/bin/assemble` to install the locked dependencies with `npm ci` and compile Vite. `run` starts the Node server on port 8080. The server serves the Vite output and SPA fallback, preserves the same-origin API proxy and cookie, and provides `/healthz`. The backend uses the `Docker` strategy with its original Containerfile, including the Goose binary and migrations. This demonstrates S2I on the live frontend component. Ask the instructor how they score deployments where another component uses a different build strategy. [Red Hat build strategies](https://docs.redhat.com/en/documentation/openshift_container_platform/4.22/html/builds_using_buildconfig/build-strategies)
+The frontend BuildConfig uses `strategy.type: Source` and the Sandbox's `openshift/nodejs:22-ubi9` ImageStreamTag. S2I runs `frontend/.s2i/bin/assemble` to install the locked dependencies with `npm ci` and compile Vite. `run` starts the Node server on port 8080. The server serves the Vite output and SPA fallback, preserves the same-origin API proxy and cookie, and provides `/healthz`. The backend BuildConfig also uses `strategy.type: Source`, with Red Hat's `registry.access.redhat.com/ubi9/go-toolset:1.27` builder image, because the Sandbox's `openshift/golang` ImageStream stops at Go 1.18 and `go.mod` needs Go 1.27. S2I runs `backend/.s2i/bin/assemble` to compile the API, install the pinned Goose v3.28.0 binary, and copy the SQL migrations and `start-backend.sh` into `$HOME/app`. It then removes the Go build and module caches. `run` puts those binaries on the `PATH`, points `MIGRATIONS_DIR` at the copied migrations, and starts `start-backend.sh`, which applies Goose migrations before starting the API on port 8082. Both live components are built with S2I. The Phase 2 Containerfiles remain for Podman Compose. [Red Hat build strategies](https://docs.redhat.com/en/documentation/openshift_container_platform/4.22/html/builds_using_buildconfig/build-strategies)
 
 ```bash
 oc get buildconfigs
+oc describe buildconfig backend
 oc describe buildconfig frontend-s2i
-oc get bc frontend-s2i -o jsonpath='{.spec.strategy.type}{"\n"}'
+oc get bc -o custom-columns=NAME:.metadata.name,STRATEGY:.spec.strategy.type
+oc start-build backend --commit="$(git rev-parse HEAD)" --follow
 oc start-build frontend-s2i --commit="$(git rev-parse HEAD)" --follow
 oc get builds
 # After deploying with the script, manual steps, or Pipeline, compare these digests.
@@ -161,7 +163,7 @@ oc get pods -l app=frontend -o jsonpath='{.items[0].status.containerStatuses[0].
 
 ## Bonus 2 — OpenShift Pipelines
 
-Install the namespaced ServiceAccount, Role, RoleBinding, Task, and Pipeline after the initial deployment. Tekton starts the backend Docker build and then the frontend S2I build. Each Task waits for its own build to finish and returns that Build's image digest. The deployment Task updates both Deployments to those exact image references, waits for their rollouts, checks the current images, and requests both health endpoints through the HTTPS Route. A failed build, rollout, or health check fails the PipelineRun. The build exit message includes its Build name for logs. [Red Hat OpenShift Pipelines](https://docs.redhat.com/en/documentation/red_hat_openshift_pipelines/1.22/html/about_openshift_pipelines/understanding-openshift-pipelines)
+Install the namespaced ServiceAccount, Role, RoleBinding, Task, and Pipeline after the initial deployment. Tekton starts the backend S2I build and then the frontend S2I build. Each Task waits for its own build to finish and returns that Build's image digest. The deployment Task updates both Deployments to those exact image references, waits for their rollouts, checks the current images, and requests both health endpoints through the HTTPS Route. A failed build, rollout, or health check fails the PipelineRun. The build exit message includes its Build name for logs. [Red Hat OpenShift Pipelines](https://docs.redhat.com/en/documentation/red_hat_openshift_pipelines/1.22/html/about_openshift_pipelines/understanding-openshift-pipelines)
 
 ```bash
 oc apply -f openshift/pipeline-rbac.yaml -f openshift/pipeline.yaml
@@ -201,7 +203,7 @@ oc delete configmap tools-pipeline-source
 | Route gives 503 | Run `oc describe route frontend` and `oc get endpointslices -l kubernetes.io/service-name=frontend`. Check admission, port name, and ready frontend endpoints. |
 | Route opens but sign-in or writes fail | Check `/health` through the Route, backend logs, the `FRONTEND_ORIGINS` ConfigMap key, and browser cookie/domain attributes. Check that the frontend uses relative API URLs. |
 | Build or PipelineRun fails | Run `oc logs build/BUILD`, `oc describe pipelinerun RUN`, and `oc get taskruns,pods`. Use `oc logs pod/TASKRUN_POD --all-containers` to see step output. |
-| Wrong Docker tag or S2I runtime | Check the Build digest, the Deployment image, and the running Pod image ID. |
+| Wrong image tag or S2I runtime | Check the Build digest, the Deployment image, and the running Pod image ID. |
 
 ## Cleanup
 
@@ -256,7 +258,7 @@ The PVC and Secret are retained by these commands. If retiring the build workflo
 | 0:00–0:20 | In the OpenShift console, select your project and open **Workloads → Deployments**. Show one ready replica for `frontend`, `backend`, and `mysql`. |
 | 0:20–0:38 | Open **Networking → Routes** and follow `frontend` to the HTTPS site. In the terminal run `oc get svc,pvc,route` and point to the two private Services and bound claim. |
 | 0:38–1:26 | Sign in with a prepared test customer. Create a shipment, reload, then open the saved shipment. The write and read traverse the frontend, API, and database. Keep passwords off screen. |
-| 1:26–1:54 | Run `oc get bc frontend-s2i -o jsonpath='{.spec.strategy.type}{"\n"}'` and `oc get builds`. Show the completed frontend build and compare its digest to `oc get deployment frontend -o jsonpath='{.spec.template.spec.containers[0].image}{"\n"}'`. |
+| 1:26–1:54 | Run `oc get bc -o custom-columns=NAME:.metadata.name,STRATEGY:.spec.strategy.type` to show both `Source` BuildConfigs, then `oc get builds`. Show the completed frontend build and compare its digest to `oc get deployment frontend -o jsonpath='{.spec.template.spec.containers[0].image}{"\n"}'`. |
 | 1:54–2:23 | Open **Pipelines → Pipelines → tools-deploy → PipelineRuns**, select the succeeded run, and show its three completed tasks. Terminal alternative is `oc get pipelineruns,taskruns`. |
 | 2:23–2:50 | Show the GitHub `openshift/` directory and README. State that `oc apply` uses the versioned YAML and that the public URL comes from the Route. |
 

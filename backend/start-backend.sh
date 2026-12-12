@@ -8,7 +8,7 @@ unset database_password
 attempt=1
 until GOOSE_DRIVER=mysql \
     GOOSE_DBSTRING="${DATABASE_URL:?DATABASE_URL must be set}" \
-    GOOSE_MIGRATION_DIR=/app/migrations \
+    GOOSE_MIGRATION_DIR="${MIGRATIONS_DIR:-/app/migrations}" \
     goose up
 do
     if [ "$attempt" -ge 30 ]; then

@@ -9,5 +9,6 @@ cd "$(dirname "$0")/.."
 {
   git ls-files -z backend frontend
   printf '%s\0' frontend/.s2i/bin/assemble frontend/.s2i/bin/run \
-    frontend/.s2iignore frontend/openshift-server.mjs
+    frontend/.s2iignore frontend/openshift-server.mjs \
+    backend/.s2i/bin/assemble backend/.s2i/bin/run backend/.s2iignore
 } | sort -zu | tar --null -T - -czf "$output"

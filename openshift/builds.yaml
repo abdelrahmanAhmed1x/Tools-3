@@ -26,10 +26,14 @@ spec:
       uri: https://github.com/abdelrahmanAhmed1x/Tools-3.git
       ref: main
     contextDir: backend
+  # Source-to-Image: backend/.s2i/bin/assemble builds the API and Goose with Go 1.27.
+  # The Sandbox's openshift/golang ImageStream stops at Go 1.18, so use Red Hat's UBI builder.
   strategy:
-    type: Docker
-    dockerStrategy:
-      dockerfilePath: Containerfile
+    type: Source
+    sourceStrategy:
+      from:
+        kind: DockerImage
+        name: registry.access.redhat.com/ubi9/go-toolset:1.27
   output:
     to:
       kind: ImageStreamTag
