@@ -1,74 +1,49 @@
 #!/usr/bin/env bash
+# Simple deploy: no checks. Builds the commit pushed to GitHub (default: HEAD).
+# Usage: bash openshift/deploy_2.sh [commit-sha]
 set -euo pipefail
 cd "$(dirname "$0")"
+commit=${1:-$(git rev-parse HEAD)}
 
-if (( $# > 1 )) || [[ ${1:-} && ! ${1:-} =~ ^[0-9a-f]{40}$ ]]; then
-  echo "Usage: deploy.sh [full Git commit SHA]. With no argument, build the local source." >&2
-  exit 2
+# 1. Secrets (created once, kept on later runs)
+if ! oc get secret tools-secrets >/dev/null 2>&1; then
+  oc create secret generic tools-secrets \
+    --from-literal=tools_mysql_root_password="$(openssl rand -hex 32)" \
+    --from-literal=tools_mysql_password="$(openssl rand -hex 32)" \
+    --from-literal=tools_jwt_secret="$(openssl rand -hex 32)" \
+    --from-literal=tools_demo_password="Assignment123!"
 fi
-for tool in oc openssl curl git; do
-  command -v "$tool" >/dev/null || { echo "Install $tool first." >&2; exit 1; }
-done
-oc whoami >/dev/null
-context=$(oc config current-context)
-namespace=$(oc --context "$context" project -q)
-[[ -n "$namespace" ]] || { echo "Select your OpenShift project first." >&2; exit 1; }
-cluster=(oc --context "$context" -n "$namespace")
-echo "Deploying Tools-3 in project $namespace (context $context)."
+# Admin and courier accounts use the same password as the customers: Assignment123!
+oc patch secret tools-secrets -p '{"stringData":{"tools_demo_password":"Assignment123!"}}'
 
-build_request=instantiate
-if [[ -z ${1:-} ]]; then build_request=instantiatebinary; fi
-for resource in deployments services configmaps secrets persistentvolumeclaims routes imagestreams buildconfigs; do
-  "${cluster[@]}" auth can-i create "$resource" --quiet ||
-    { echo "Cannot create $resource in $namespace." >&2; exit 1; }
-done
-"${cluster[@]}" auth can-i create buildconfigs --subresource="$build_request" --quiet ||
-  { echo "BuildConfig $build_request is unavailable in $namespace." >&2; exit 1; }
+# 2. Config, database and build definitions
+oc apply -f configmap.yaml -f mysql.yaml -f builds.yaml -f s2i.yaml
+oc rollout status deployment/mysql --timeout=7m
 
-bash secrets.sh --context "$context" -n "$namespace"
-"${cluster[@]}" apply -f configmap.yaml -f mysql.yaml -f builds.yaml -f s2i.yaml
-"${cluster[@]}" rollout status deployment/mysql --timeout=7m
+# 3. S2I builds from GitHub
+oc start-build backend --commit="$commit" --wait --follow
+oc start-build frontend-s2i --commit="$commit" --wait --follow
+backend=$(oc get istag backend:latest -o jsonpath='{.image.dockerImageReference}')
+frontend=$(oc get istag frontend:latest -o jsonpath='{.image.dockerImageReference}')
 
-if [[ ${1:-} ]]; then
-  input="--commit=$1"
-else
-  work_dir=$(mktemp -d)
-  trap 'rm -rf -- "$work_dir"' EXIT
-  bash source-archive.sh "$work_dir/source.tar.gz"
-  input="--from-archive=$work_dir/source.tar.gz"
-fi
+# 4. Route and allowed origin
+oc apply -f route.yaml
+host=$(oc get route frontend -o jsonpath='{.spec.host}')
+oc set data configmap/tools-config FRONTEND_ORIGINS="https://$host"
 
-build_image() {
-  local config=$1 stream=$2 build digest repository
-  echo "Building $config..." >&2
-  if ! build=$("${cluster[@]}" start-build "$config" "$input" --wait -o name); then
-    if [[ -n "$build" ]]; then "${cluster[@]}" logs "$build" >&2; fi
-    return 1
-  fi
-  digest=$("${cluster[@]}" get "$build" -o jsonpath='{.status.output.to.imageDigest}')
-  repository=$("${cluster[@]}" get imagestream "$stream" -o jsonpath='{.status.dockerImageRepository}')
-  if [[ ! "$digest" =~ ^sha256:[0-9a-f]{64}$ || ! "$repository" =~ ^[a-z0-9./:-]+$ ]]; then
-    echo "Missing digest or registry repository for $build." >&2
-    return 1
-  fi
-  printf '%s@%s\n' "$repository" "$digest"
-}
+# 5. Deploy the built images
+sed "s|image: backend:latest|image: $backend|" backend.yaml | oc apply -f -
+oc rollout status deployment/backend --timeout=5m
+# Put admin and courier accounts back on Assignment123! (the seeded hash), even if an older deploy changed them.
+oc exec -i deployment/mysql -- bash -c 'MYSQL_PWD="$MYSQL_PASSWORD" mysql -u "$MYSQL_USER" "$MYSQL_DATABASE"' <<'SQL'
+UPDATE users SET password_hash = '$2a$10$.aBiPlTUoEpRN/jqzKAwAuPlta45t7gP4Oj37ssHC4mXbtPA3ByKO'
+WHERE email IN ('admin1@tracking.test', 'admin2@tracking.test',
+                'courier1@tracking.test', 'courier2@tracking.test', 'courier3@tracking.test');
+SQL
+sed "s|image: frontend:latest|image: $frontend|" frontend.yaml | oc apply -f -
+oc rollout status deployment/frontend --timeout=5m
 
-backend=$(build_image backend backend)
-frontend=$(build_image frontend-s2i frontend)
-
-# OpenShift assigns the host. Add it to the existing CORS and CSRF allowlist.
-"${cluster[@]}" apply -f route.yaml
-host=$("${cluster[@]}" get route frontend -o jsonpath='{.spec.host}')
-test -n "$host"
-"${cluster[@]}" set data configmap/tools-config FRONTEND_ORIGINS="https://$host"
-
-# Apply each manifest with the exact image from its completed Build.
-sed "s|image: backend:latest|image: $backend|" backend.yaml | "${cluster[@]}" apply -f -
-"${cluster[@]}" rollout status deployment/backend --timeout=5m
-sed "s|image: frontend:latest|image: $frontend|" frontend.yaml | "${cluster[@]}" apply -f -
-"${cluster[@]}" rollout status deployment/frontend --timeout=5m
-
-curl -fsS --retry 8 --retry-all-errors --retry-delay 3 --max-time 10 "https://$host/healthz"
-curl -fsS --retry 8 --retry-all-errors --retry-delay 3 --max-time 10 "https://$host/health"
-printf '\nApplication URL: https://%s\n' "$host"
+# 6. Health checks
+curl -fsS --retry 8 --retry-all-errors --retry-delay 3 "https://$host/healthz"; echo
+curl -fsS --retry 8 --retry-all-errors --retry-delay 3 "https://$host/health"; echo
+echo "Application URL: https://$host"
